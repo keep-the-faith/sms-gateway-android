@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+.tmp/
+captures/
+# Release key passwords: never committed (release.keystore itself is tracked, it is encrypted).
+keystore/release.properties

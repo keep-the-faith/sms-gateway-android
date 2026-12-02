@@ -1,0 +1,891 @@
+openapi: 3.1.0
+info:
+  title: SMS Gateway API
+  version: 1.0.0
+  summary: Send SMS and MMS through a dedicated Android phone, with STOP / START opt-out handling.
+  description: |
+    This API is served over **HTTPS** by an Android phone on your local network. Every endpoint is
+    under `/v1`.
+
+    ## Authentication
+
+    Send the API key shown in the app in the `Authorization` header:
+
+    ```
+    Authorization: Bearer gw_…
+    ```
+
+    Click **Authorize** above to use it with **Try it out**; it stays in this browser.
+    A missing or invalid key returns `401 unauthorized`.
+
+    ## Certificate pinning
+
+    The gateway uses a **self-signed** certificate generated on the phone, and its IP address can
+    change. Clients should **pin** the certificate instead of checking the host name:
+
+    - SPKI pin (`sha256//…`) for `curl --pinnedpubkey` or OkHttp `CertificatePinner`;
+    - or the certificate itself (`gateway.pem`, shared from the app) with `curl --cacert` and
+      `--resolve sms-gateway.local:<port>:<ip>`.
+
+    ```
+    curl -k --pinnedpubkey "sha256//BASE64…" https://192.168.1.42:8443/v1/optout \
+         -H "Authorization: Bearer gw_…"
+    ```
+
+    The fingerprint changes when the certificate is regenerated in the app: update the pin on every
+    client.
+
+    Your browser shows a security warning the first time you open these docs: this is expected with
+    a self-signed certificate.
+
+    ## Errors
+
+    Every error has the same shape:
+
+    ```json
+    { "error": { "code": "opted_out", "message": "Recipient has opted out" } }
+    ```
+
+    `code` is stable and meant for programs; `message` is for humans and may change.
+
+    ## Sending and statuses
+
+    `POST /v1/sms` and `POST /v1/mms` only **queue** the message (`202`). The gateway sends one
+    message at a time, with a delay between two sends (5 s by default). Messages created by the
+    gateway itself (STOP / START confirmations) go first.
+
+    Transient failures (no network, radio off, MMS server unreachable) are retried twice: after
+    30 s, then after 2 minutes.
+
+    Follow a message with `GET /v1/messages/{id}`. Finished messages are kept **in memory only**,
+    for 24 hours and 1000 messages at most, and are lost when the app restarts: the webhook is the
+    reliable source for statuses. Message text and images are never returned.
+
+    ## Limits
+
+    - Request body: 15 MB at most (`413 payload_too_large`).
+    - SMS text: 1600 characters at most, split into several SMS when needed.
+    - MMS: one image (JPEG, PNG, WebP, GIF or HEIC, 10 MB at most), converted by the gateway to fit
+      the carrier's MMS size limit.
+    - Send queue: 1000 messages by default (`429 queue_full`).
+
+    ## Opt-out (STOP / START)
+
+    Recipients who reply **STOP** are added to the opt-out list and no longer receive messages;
+    **START** removes them from it. Only the **first word** counts, case, accents and punctuation
+    ignored (`stop.`, `Stop merci` are STOP); every other message is ignored and never stored.
+
+    - A confirmation SMS is sent only when the status actually changes (a second STOP sends
+      nothing), at most once per number and per type every 24 hours, with the
+      `system:optout-confirmation` or `system:optin-confirmation` reference.
+    - `PUT /v1/optout/{phone}` adds a number and `DELETE /v1/optout/{phone}` removes one, without
+      texting it.
+    - Messages to an opted-out number are refused (`409 opted_out`); a STOP received while a message
+      waits in the queue makes it fail with `opted_out`.
+
+    ## Webhook
+
+    Set a webhook URL in the app to receive opt-outs and message statuses in real time (see
+    **Webhooks** below). Each event is a `POST` with a JSON body and these headers:
+
+    ```
+    X-Gateway-Event: optout.created
+    X-Gateway-Delivery: 01JEXAMPLE…        (same as the body "id": use it to deduplicate)
+    X-Gateway-Timestamp: 1764667800        (Unix seconds)
+    X-Gateway-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>
+    ```
+
+    Check the signature with the signing secret shown in the app, on the raw body, and reject old
+    timestamps. Answer with any `2xx`: other answers and network errors are retried (30 s, doubled
+    each time, 1 hour at most) for 24 hours. Events about one phone number are delivered in order;
+    an event may be delivered more than once. Missed opt-outs can be caught up with
+    `GET /v1/optout?since=`.
+  contact:
+    name: SMS Gateway
+  license:
+    name: MIT
+    identifier: MIT
+
+servers:
+  # Replaced on each request by the address used to reach the gateway.
+  - url: https://192.168.1.42:8443
+    description: This gateway
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Messages
+    description: Send SMS and MMS, and follow their status.
+  - name: Opt-out
+    description: Numbers that replied STOP.
+  - name: Health
+    description: Gateway and mobile network state.
+
+paths:
+  /v1/sms:
+    post:
+      tags: [Messages]
+      operationId: sendSms
+      summary: Queue an SMS
+      description: |
+        The text is sent as one or several SMS (`segments`): 160 GSM-7 characters per SMS
+        (153 when split), or 70 Unicode characters (67 when split) as soon as one character is not
+        in the GSM-7 alphabet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmsRequest'
+            example:
+              to: "+33612345678"
+              text: Your appointment is confirmed for tomorrow at 10am.
+              reference: appt-4521
+              deliveryReport: true
+      responses:
+        '202':
+          description: The SMS is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmsAccepted'
+              example:
+                id: 01JEXAMPLE0000000000000000
+                reference: appt-4521
+                status: queued
+                to: "+33612345678"
+                segments: 1
+                encoding: GSM7
+                queuePosition: 3
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/IgnoreOptOutDisabled'
+        '409':
+          $ref: '#/components/responses/OptedOut'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/QueueFull'
+        '503':
+          $ref: '#/components/responses/SimUnavailable'
+
+  /v1/mms:
+    post:
+      tags: [Messages]
+      operationId: sendMms
+      summary: Queue an MMS with one image
+      description: |
+        Send the original image, as base64 (`media.data`) or as a URL the gateway downloads
+        (`media.url`, 15 s and 10 MB at most, `Content-Type` must be an image).
+
+        The gateway converts it when the request is received, so errors come back immediately:
+        orientation applied, metadata (EXIF, GPS) removed, resized to 1280 px at most and
+        compressed to JPEG until it fits the MMS size limit (the smaller of the carrier limit and
+        the gateway setting, 300 KB by default). A transparent PNG gets a white background.
+        An animated GIF is kept as is when it fits; otherwise its first frame is sent and
+        `warnings` contains `media_converted_static`.
+
+        MMS have no delivery report: the final status is `sent` or `failed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MmsRequest'
+            examples:
+              data:
+                summary: Image sent as base64
+                value:
+                  to: "+33612345678"
+                  subject: Your order
+                  text: Here is your pickup slip.
+                  media: { contentType: image/png, data: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg== }
+                  reference: order-889
+              url:
+                summary: Image downloaded by the gateway
+                value:
+                  to: "+33612345678"
+                  text: Here is your pickup slip.
+                  media: { url: "https://example.com/slips/889.jpg" }
+      responses:
+        '202':
+          description: The MMS is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MmsAccepted'
+              example:
+                id: 01JEXAMPLE0000000000000001
+                reference: order-889
+                status: queued
+                to: "+33612345678"
+                queuePosition: 1
+                mediaBytes: 182344
+                warnings: []
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/IgnoreOptOutDisabled'
+        '409':
+          $ref: '#/components/responses/OptedOut'
+        '413':
+          description: Request body larger than 15 MB (`payload_too_large`), or image larger than 10 MB (`media_input_too_large`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: { code: media_input_too_large, message: Image is larger than 10 MB }
+        '422':
+          description: |
+            The image cannot be used: `media_unsupported_type`, `media_invalid` (cannot be decoded),
+            `media_too_large` (cannot fit the MMS size limit), `media_download_failed`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: { code: media_too_large, message: Image cannot be made small enough for an MMS (300000 bytes available) }
+        '429':
+          $ref: '#/components/responses/QueueFull'
+        '503':
+          $ref: '#/components/responses/SimUnavailable'
+
+  /v1/messages/{id}:
+    get:
+      tags: [Messages]
+      operationId: getMessage
+      summary: Get a message status
+      description: |
+        Messages still in the queue are always found. Finished messages are kept in memory for
+        24 hours (1000 at most) and are lost when the app restarts.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID returned when the message was queued.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Current status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageStatus'
+              example:
+                id: 01JEXAMPLE0000000000000000
+                reference: appt-4521
+                type: sms
+                to: "+33612345678"
+                status: delivered
+                error: null
+                attempts: 1
+                createdAt: "2026-12-02T09:30:00Z"
+                updatedAt: "2026-12-02T09:30:07Z"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/optout:
+    get:
+      tags: [Opt-out]
+      operationId: listOptOuts
+      summary: List opted-out numbers, or every change since a date
+      description: |
+        - **Without `since`**: the numbers currently opted out (`status: opted_out`).
+        - **With `since`**: every change after this date, opt-ins included (`opted_in`), to catch
+          up on a missed sync. Opt-ins are kept for 30 days.
+
+        Items are sorted by `updatedAt`. Follow `nextCursor` until it is `null`.
+      parameters:
+        - name: since
+          in: query
+          description: ISO-8601 date-time. Only changes after it are returned.
+          schema: { type: string, format: date-time }
+          example: "2026-12-01T00:00:00Z"
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 5000, default: 500 }
+        - name: cursor
+          in: query
+          description: "`nextCursor` from the previous page."
+          schema: { type: string }
+      responses:
+        '200':
+          description: One page of the list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OptOutPage'
+              example:
+                items:
+                  - { phone: "+33612345678", status: opted_out, keyword: STOP, source: sms, updatedAt: "2026-12-02T09:30:00Z" }
+                  - { phone: "+33698765432", status: opted_in, keyword: START, source: sms, updatedAt: "2026-12-02T10:02:00Z" }
+                nextCursor: null
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/optout/{phone}:
+    put:
+      tags: [Opt-out]
+      operationId: putOptOut
+      summary: Add a number to the opt-out list
+      parameters: &phoneParameter
+        - name: phone
+          in: path
+          required: true
+          description: URL-encoded number (`%2B33612345678`) or national format (`0612345678`).
+          schema: { type: string }
+          example: "%2B33612345678"
+      description: |
+        For opt-out requests received outside the gateway (back-office, e-mail, phone call). The
+        number becomes `opted_out` (source `api`) and `optout.created` is sent to the webhook.
+        Messages already waiting in the queue for this number fail with `opted_out`.
+        **No confirmation SMS** is sent.
+
+        Idempotent: `204` also when the number was already opted out, without a new event.
+      responses:
+        '204':
+          description: The number is opted out.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [Opt-out]
+      operationId: deleteOptOut
+      summary: Remove a number from the opt-out list
+      description: |
+        The number becomes `opted_in` (source `api`) and `optout.deleted` is sent to the webhook.
+        **No confirmation SMS** is sent: the change comes from you, not from the person.
+      parameters: *phoneParameter
+      responses:
+        '204':
+          description: The number was opted out and is not anymore.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: The number is not opted out.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: { code: not_found, message: This number has not opted out }
+
+  /v1/healthz:
+    get:
+      tags: [Health]
+      operationId: healthz
+      summary: Check that the SMS network is usable
+      description: |
+        Plain `OK` when the SIM is ready, the radio is on and the phone is registered on a mobile
+        network. With `type=mms`, mobile data must be on too: MMS go through the carrier's MMS
+        APN, never over Wi-Fi. For monitoring: **no API key needed**. A carrier that refuses
+        messages on a registered line cannot be detected here: watch `message.failed` events too.
+      security: []
+      parameters:
+        - name: type
+          in: query
+          required: false
+          description: "`mms` also checks that mobile data is on."
+          schema: { type: string, enum: [sms, mms], default: sms }
+      responses:
+        '200':
+          description: The gateway can send SMS (and MMS with `type=mms`).
+          content:
+            text/plain:
+              schema: { type: string, const: OK }
+              example: OK
+        '503':
+          description: |
+            No SMS network: `sim_unavailable` (SIM missing or locked), `radio_off` (airplane mode)
+            or `no_service` (not registered on a mobile network). With `type=mms`, also
+            `mobile_data_off` (mobile data switched off on the phone).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: { code: no_service, message: The SIM is not registered on a mobile network }
+        '400':
+          description: "`type` is neither `sms` nor `mms`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: { code: validation_error, message: "'type' must be 'sms' or 'mms'" }
+
+webhooks:
+  optout.created:
+    post:
+      tags: [Opt-out]
+      operationId: webhookOptOutCreated
+      summary: A number opted out (STOP or PUT)
+      description: |
+        Sent once per new opt-out; a STOP or `PUT` for a number already opted out sends nothing.
+      parameters: &webhookHeaders
+        - $ref: '#/components/parameters/WebhookEvent'
+        - $ref: '#/components/parameters/WebhookDelivery'
+        - $ref: '#/components/parameters/WebhookTimestamp'
+        - $ref: '#/components/parameters/WebhookSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/WebhookEnvelope'
+                - properties:
+                    event: { const: optout.created }
+                    data:
+                      type: object
+                      required: [phone, keyword, source, receivedAt]
+                      properties:
+                        phone: { type: string }
+                        keyword: { type: [string, 'null'], description: "Keyword received, as configured; `null` for `PUT /v1/optout/{phone}`." }
+                        source: { type: string, enum: [sms, mms, api] }
+                        receivedAt: { type: string, format: date-time }
+            example:
+              id: 01JEXAMPLE0000000000000010
+              event: optout.created
+              createdAt: "2026-12-02T09:30:01Z"
+              data: { phone: "+33612345678", keyword: STOP, source: sms, receivedAt: "2026-12-02T09:30:00Z" }
+      responses: &webhookResponses
+        '200':
+          description: Any `2xx` acknowledges the event. Anything else is retried for 24 hours.
+  optout.deleted:
+    post:
+      tags: [Opt-out]
+      operationId: webhookOptOutDeleted
+      summary: A number opted in again (START or DELETE)
+      parameters: *webhookHeaders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/WebhookEnvelope'
+                - properties:
+                    event: { const: optout.deleted }
+                    data:
+                      type: object
+                      required: [phone, keyword, source, deletedAt]
+                      properties:
+                        phone: { type: string }
+                        keyword: { type: [string, 'null'], description: "`null` for `DELETE /v1/optout/{phone}`." }
+                        source: { type: string, enum: [sms, mms, api] }
+                        deletedAt: { type: string, format: date-time }
+            example:
+              id: 01JEXAMPLE0000000000000011
+              event: optout.deleted
+              createdAt: "2026-12-02T10:02:01Z"
+              data: { phone: "+33612345678", keyword: START, source: sms, deletedAt: "2026-12-02T10:02:00Z" }
+      responses: *webhookResponses
+  message.sent:
+    post:
+      tags: [Messages]
+      operationId: webhookMessageSent
+      summary: The carrier accepted a message
+      parameters: *webhookHeaders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/WebhookEnvelope'
+                - properties:
+                    event: { const: message.sent }
+                    data:
+                      type: object
+                      required: [id, reference, to, type, segments, sentAt]
+                      properties:
+                        id: { type: string }
+                        reference: { $ref: '#/components/schemas/Reference' }
+                        to: { type: string }
+                        type: { type: string, enum: [sms, mms] }
+                        segments: { type: [integer, 'null'], description: "SMS only, `null` for an MMS." }
+                        sentAt: { type: string, format: date-time }
+            example:
+              id: 01JEXAMPLE0000000000000012
+              event: message.sent
+              createdAt: "2026-12-02T09:30:05Z"
+              data: { id: 01JEXAMPLE0000000000000000, reference: appt-4521, to: "+33612345678", type: sms, segments: 1, sentAt: "2026-12-02T09:30:05Z" }
+      responses: *webhookResponses
+  message.delivered:
+    post:
+      tags: [Messages]
+      operationId: webhookMessageDelivered
+      summary: Positive SMS delivery report
+      description: "Only for an SMS sent with `deliveryReport: true`, and only if the carrier returns reports."
+      parameters: *webhookHeaders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/WebhookEnvelope'
+                - properties:
+                    event: { const: message.delivered }
+                    data:
+                      type: object
+                      required: [id, reference, to, deliveredAt]
+                      properties:
+                        id: { type: string }
+                        reference: { $ref: '#/components/schemas/Reference' }
+                        to: { type: string }
+                        deliveredAt: { type: string, format: date-time }
+            example:
+              id: 01JEXAMPLE0000000000000013
+              event: message.delivered
+              createdAt: "2026-12-02T09:30:07Z"
+              data: { id: 01JEXAMPLE0000000000000000, reference: appt-4521, to: "+33612345678", deliveredAt: "2026-12-02T09:30:07Z" }
+      responses: *webhookResponses
+  message.failed:
+    post:
+      tags: [Messages]
+      operationId: webhookMessageFailed
+      summary: A message failed for good
+      description: After the last retry, on a negative delivery report, or when a STOP arrived while the message was waiting (`opted_out`).
+      parameters: *webhookHeaders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/WebhookEnvelope'
+                - properties:
+                    event: { const: message.failed }
+                    data:
+                      type: object
+                      required: [id, reference, to, type, error, failedAt]
+                      properties:
+                        id: { type: string }
+                        reference: { $ref: '#/components/schemas/Reference' }
+                        to: { type: string }
+                        type: { type: string, enum: [sms, mms] }
+                        error:
+                          type: object
+                          required: [code, message]
+                          properties:
+                            code: { type: [string, 'null'] }
+                            message: { type: [string, 'null'] }
+                        failedAt: { type: string, format: date-time }
+            example:
+              id: 01JEXAMPLE0000000000000014
+              event: message.failed
+              createdAt: "2026-12-02T09:32:40Z"
+              data: { id: 01JEXAMPLE0000000000000001, reference: order-889, to: "+33612345678", type: mms, error: { code: opted_out, message: Recipient has opted out }, failedAt: "2026-12-02T09:32:40Z" }
+      responses: *webhookResponses
+  ping:
+    post:
+      tags: [Health]
+      operationId: webhookPing
+      summary: Test event, sent by the "Test" button of the app
+      parameters: *webhookHeaders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/WebhookEnvelope'
+                - properties:
+                    event: { const: ping }
+                    data: { type: object, maxProperties: 0 }
+            example:
+              id: 01JEXAMPLE0000000000000015
+              event: ping
+              createdAt: "2026-12-02T09:00:00Z"
+              data: {}
+      responses: *webhookResponses
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: gw_<base64url>
+      description: API key shown in the app (starts with `gw_`).
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+              description: Stable, machine-readable error code.
+              examples: [validation_error]
+            message:
+              type: string
+              description: Human-readable explanation.
+              examples: ["'to' is required"]
+
+    PhoneNumber:
+      type: string
+      description: Phone number. National French numbers (`06…`) are accepted; responses use E.164.
+      examples: ["+33612345678"]
+    Reference:
+      type: [string, 'null']
+      maxLength: 128
+      description: Your own ID, returned as is in statuses and webhooks. The `system:` prefix is reserved.
+      examples: [appt-4521]
+    SmsRequest:
+      type: object
+      required: [to, text]
+      properties:
+        to:
+          $ref: '#/components/schemas/PhoneNumber'
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1600
+        reference:
+          $ref: '#/components/schemas/Reference'
+        deliveryReport:
+          type: boolean
+          default: false
+          description: Ask the carrier for a delivery report. The `delivered` status is only known with it.
+        ignoreOptOut:
+          type: boolean
+          default: false
+          description: |
+            Send even if the recipient opted out. Refused (`403`) unless "Allow ignoreOptOut" is on
+            in the gateway settings. For essential transactional messages only.
+    MediaInput:
+      type: object
+      description: Either `data` (with `contentType`) or `url`.
+      properties:
+        contentType:
+          type: string
+          enum: [image/jpeg, image/png, image/webp, image/gif, image/heic, image/heif]
+        data:
+          type: string
+          contentEncoding: base64
+          description: The image, base64 encoded (10 MB at most once decoded).
+        url:
+          type: string
+          format: uri
+          description: http(s) URL the gateway downloads (15 s, 10 MB at most).
+    MmsRequest:
+      type: object
+      required: [to, media]
+      properties:
+        to:
+          $ref: '#/components/schemas/PhoneNumber'
+        subject:
+          type: [string, 'null']
+          maxLength: 100
+        text:
+          type: [string, 'null']
+          maxLength: 1600
+        media:
+          $ref: '#/components/schemas/MediaInput'
+        reference:
+          $ref: '#/components/schemas/Reference'
+        ignoreOptOut:
+          type: boolean
+          default: false
+          description: Same rule as for SMS.
+    SmsAccepted:
+      type: object
+      required: [id, reference, status, to, segments, encoding, queuePosition]
+      properties:
+        id: { type: string, description: Message ID (ULID). }
+        reference: { $ref: '#/components/schemas/Reference' }
+        status: { type: string, const: queued }
+        to: { type: string, description: E.164 number. }
+        segments: { type: integer, minimum: 1, description: Number of SMS the text needs. }
+        encoding: { type: string, enum: [GSM7, UCS2] }
+        queuePosition: { type: integer, minimum: 1, description: Position in the send queue (1 = next). }
+    MmsAccepted:
+      type: object
+      required: [id, reference, status, to, queuePosition, mediaBytes, warnings]
+      properties:
+        id: { type: string, description: Message ID (ULID). }
+        reference: { $ref: '#/components/schemas/Reference' }
+        status: { type: string, const: queued }
+        to: { type: string, description: E.164 number. }
+        queuePosition: { type: integer, minimum: 1 }
+        mediaBytes: { type: integer, description: Size of the image actually sent. }
+        warnings:
+          type: array
+          items: { type: string, enum: [media_converted_static] }
+    MessageStatus:
+      type: object
+      required: [id, reference, type, to, status, error, attempts, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        reference: { $ref: '#/components/schemas/Reference' }
+        type: { type: string, enum: [sms, mms] }
+        to: { type: string }
+        status:
+          type: string
+          enum: [queued, sending, sent, delivered, failed]
+          description: "`delivered` only for an SMS sent with `deliveryReport: true`."
+        error:
+          description: |
+            Set when `failed`: `opted_out` (STOP received while waiting), `timeout`, `no_service`,
+            `radio_off`, `network_error`, `generic_failure`, `delivery_failed`, `mms_io_error`, …
+            Also set while `queued` or `sending` after a failed attempt: the error of that attempt
+            (`mms_no_data_network` when mobile data is off…), the message being retried later.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [code, message]
+              properties:
+                code: { type: string }
+                message: { type: string }
+        attempts: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    OptOutItem:
+      type: object
+      required: [phone, status, keyword, source, updatedAt]
+      properties:
+        phone: { type: string, description: E.164 number. }
+        status: { type: string, enum: [opted_out, opted_in] }
+        keyword: { type: [string, 'null'], description: "Keyword received (`STOP`, `START`…), `null` for an API change." }
+        source: { type: string, enum: [sms, mms, api] }
+        updatedAt: { type: string, format: date-time }
+    OptOutPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OptOutItem' }
+        nextCursor:
+          type: [string, 'null']
+          description: Pass it as `cursor` to get the next page; `null` on the last page.
+    WebhookEnvelope:
+      type: object
+      required: [id, event, createdAt, data]
+      properties:
+        id: { type: string, description: "Delivery ID (ULID), same as `X-Gateway-Delivery`. Deduplicate on it." }
+        event: { type: string }
+        createdAt: { type: string, format: date-time }
+        data: { type: object }
+
+  parameters:
+    WebhookEvent:
+      name: X-Gateway-Event
+      in: header
+      required: true
+      schema: { type: string, enum: [optout.created, optout.deleted, message.sent, message.delivered, message.failed, ping] }
+    WebhookDelivery:
+      name: X-Gateway-Delivery
+      in: header
+      required: true
+      description: Same as the body `id`.
+      schema: { type: string }
+    WebhookTimestamp:
+      name: X-Gateway-Timestamp
+      in: header
+      required: true
+      description: Unix time (seconds) of this attempt, included in the signature.
+      schema: { type: integer }
+    WebhookSignature:
+      name: X-Gateway-Signature
+      in: header
+      required: true
+      description: '`sha256=` + hex HMAC-SHA256 of `timestamp + "." + raw body`, keyed with the signing secret shown in the app.'
+      schema: { type: string, pattern: '^sha256=[0-9a-f]{64}$' }
+
+  responses:
+    ValidationError:
+      description: The request is invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: validation_error, message: "'to' is required" }
+    Unauthorized:
+      description: Missing or invalid API key.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: unauthorized, message: Missing or invalid API key }
+    NotFound:
+      description: The resource does not exist.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: not_found, message: Resource not found }
+    PayloadTooLarge:
+      description: The request body is larger than 15 MB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: payload_too_large, message: Request body is larger than 15 MB }
+    IgnoreOptOutDisabled:
+      description: "`ignoreOptOut` was requested but \"Allow ignoreOptOut\" is off in the gateway settings."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: ignore_optout_disabled, message: "'ignoreOptOut' is not allowed" }
+    OptedOut:
+      description: The recipient opted out (replied STOP).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: opted_out, message: Recipient has opted out }
+    QueueFull:
+      description: The send queue is full. Try again later.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: queue_full, message: "The send queue is full: try again later" }
+    SimUnavailable:
+      description: The SIM card is missing or not ready.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: sim_unavailable, message: The SIM card is missing or not ready }
+    InternalError:
+      description: Unexpected error on the gateway.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: { code: internal_error, message: Unexpected error }

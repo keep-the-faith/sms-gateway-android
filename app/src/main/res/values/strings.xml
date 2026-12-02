@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SMS Gateway</string>
+
+    <!-- Service notification -->
+    <string name="notification_channel">Gateway service</string>
+    <string name="notification_running">Gateway running · %1$s · queue: %2$d</string>
+    <string name="notification_starting">Gateway starting…</string>
+    <string name="notification_no_network">Gateway running · no Wi-Fi or Ethernet network</string>
+    <string name="notification_error">Gateway stopped: server error. Open the app for details.</string>
+    <string name="compose_not_supported">This phone is a dedicated SMS gateway: composing messages is disabled.</string>
+
+    <!-- Common actions -->
+    <string name="action_copy">Copy</string>
+    <string name="action_show">Show</string>
+    <string name="action_hide">Hide</string>
+    <string name="action_regenerate">Regenerate</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_discard">Discard</string>
+    <string name="action_test">Test</string>
+    <string name="action_fix">Fix</string>
+    <string name="action_docs">Docs</string>
+    <string name="action_share_pem">Share .pem</string>
+    <string name="action_export_csv">Export CSV</string>
+    <string name="copied">%1$s copied</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_title">Set up the gateway</string>
+    <string name="onboarding_intro">This phone becomes a dedicated SMS gateway. Three steps are needed for it to send messages, receive STOP and START replies, and keep running with the screen off.</string>
+    <string name="step_permissions">Permissions</string>
+    <string name="step_permissions_text">Send and receive SMS and MMS, read the SIM state, and show the service notification.</string>
+    <string name="step_sms_role">Default SMS app</string>
+    <string name="step_sms_role_text">Required to receive STOP and START replies reliably and to download MMS. Other messages are ignored, never stored.</string>
+    <string name="step_battery">Battery optimization</string>
+    <string name="step_battery_text">Turn it off for this app, otherwise Android stops the server when the screen is off.</string>
+    <string name="step_battery_samsung">Samsung: also set the app battery to \"Unrestricted\" and keep it out of \"Sleeping apps\".</string>
+    <string name="step_do">Allow</string>
+    <string name="step_done">Done</string>
+    <string name="onboarding_start">Start the gateway</string>
+    <string name="onboarding_skip">Skip for now and start</string>
+
+    <!-- Main screen -->
+    <string name="settings">Settings</string>
+    <string name="menu_setup">Setup</string>
+    <string name="menu_events">Event log</string>
+    <string name="status_running">● Running</string>
+    <string name="status_stopped">○ Stopped</string>
+    <string name="status_error">✗ Error</string>
+    <string name="server_start">Start server</string>
+    <string name="server_stop">Stop server</string>
+    <string name="server_stopped_title">Server stopped</string>
+    <string name="requirements_title">Setup incomplete</string>
+    <string name="requirement_permissions">Permissions missing</string>
+    <string name="requirement_sms_role">Not the default SMS app: STOP replies are not received</string>
+    <string name="requirement_battery">Battery optimization on: the server stops when the screen is off</string>
+    <string name="connection_title">Connection</string>
+    <string name="api_url">API URL</string>
+    <string name="no_network">No Wi-Fi or Ethernet network</string>
+    <string name="dhcp_hint">Reserve this IP address in your router (DHCP) so that it does not change.</string>
+    <string name="api_key">API key</string>
+    <string name="cert_fingerprint">Certificate SHA-256</string>
+    <string name="cert_pin">SPKI pin</string>
+    <string name="webhook">Webhook</string>
+    <string name="webhook_not_set">Not set (Settings)</string>
+    <string name="webhook_testing">Sending a ping…</string>
+    <string name="webhook_ping_no_url">No webhook URL</string>
+    <string name="webhook_ping_no_secret">No signing secret</string>
+    <string name="webhook_ping_ok">OK (HTTP %d): the server received the ping</string>
+    <string name="webhook_ping_redirect">Redirected (HTTP %d): use the final URL (https://…?), redirects are not followed</string>
+    <string name="webhook_ping_unauthorized">Refused (HTTP %d): check the signing secret on the server and the phone\'s clock</string>
+    <string name="webhook_ping_not_found">Not found (HTTP %d): check the webhook URL</string>
+    <string name="webhook_ping_server_error">Server error (HTTP %d): see the server\'s logs</string>
+    <string name="webhook_ping_refused">Refused (HTTP %d)</string>
+    <string name="webhook_ping_unreachable">Server unreachable: check the URL, the network and the server</string>
+    <string name="regenerate_key_title">Regenerate the API key?</string>
+    <string name="regenerate_key_text">The current key stops working immediately. Every client must be updated with the new key.</string>
+    <string name="regenerate_cert_title">Regenerate the certificate?</string>
+    <string name="regenerate_cert_text">The server restarts with a new certificate. Every client must update its pin (SPKI or SHA-256), or it will refuse to connect.</string>
+    <string name="sim_title">SIM</string>
+    <string name="sim_line">%1$s (SIM %2$d)</string>
+    <string name="sim_none">No SIM card (or phone permission missing)</string>
+    <string name="queue_title">Send queue</string>
+    <string name="queue_empty">Queue empty</string>
+    <string name="queue_pending">%1$d pending</string>
+    <string name="queue_batch">%1$d sent · %2$d failed</string>
+    <string name="queue_last_batch">Last batch: %1$d sent · %2$d failed</string>
+    <string name="messages_title">Messages</string>
+    <string name="messages_none">No messages since the app started.</string>
+    <string name="state_queued">queued</string>
+    <string name="state_sending">sending</string>
+    <string name="state_sent">sent</string>
+    <string name="state_delivered">delivered</string>
+    <string name="state_failed">failed</string>
+    <string name="label_stop_confirmation">STOP confirmation</string>
+    <string name="label_start_confirmation">START confirmation</string>
+    <string name="events_none">No events yet.</string>
+
+    <!-- Settings -->
+    <string name="settings_saved">Settings saved</string>
+    <string name="settings_invalid">Some fields are invalid</string>
+    <string name="discard_title">Discard changes?</string>
+    <string name="discard_text">Your changes have not been saved.</string>
+    <string name="section_server">Server</string>
+    <string name="setting_port">Port</string>
+    <string name="setting_port_hint">Changing it restarts the server</string>
+    <string name="setting_expose_docs">Expose API docs</string>
+    <string name="setting_expose_docs_hint">Swagger UI and the OpenAPI spec, without the API key</string>
+    <string name="section_sending">Sending</string>
+    <string name="setting_delay">Delay between sends (seconds)</string>
+    <string name="setting_delay_hint">Carriers may block lines that send too fast</string>
+    <string name="setting_mms_max">Maximum MMS size (KB)</string>
+    <string name="setting_mms_max_hint">The carrier limit applies if it is smaller</string>
+    <string name="setting_queue_capacity">Queue capacity</string>
+    <string name="setting_sim">SIM used to send</string>
+    <string name="setting_sim_default">Phone default for SMS</string>
+    <string name="setting_sim_missing">The selected SIM is not in the phone</string>
+    <string name="setting_allow_ignore">Allow ignoreOptOut</string>
+    <string name="setting_allow_ignore_hint">Lets the API text opted-out numbers. Essential transactional messages only.</string>
+    <string name="section_optout">Opt-out (STOP / START)</string>
+    <string name="setting_stop_keywords">STOP keywords</string>
+    <string name="setting_start_keywords">START keywords</string>
+    <string name="setting_keywords_hint">Comma separated; first word of the reply, case and accents ignored</string>
+    <string name="sms_counter_gsm">%1$d/160 · GSM-7</string>
+    <string name="sms_counter_unicode">Unicode character: use GSM-7 only</string>
+    <string name="optout_count">Opted-out numbers: %1$d</string>
+    <string name="export_done">Opt-outs exported</string>
+    <string name="export_failed">Export failed</string>
+    <string name="setting_webhook_url">Webhook URL</string>
+    <string name="setting_webhook_hint">Empty to turn the webhook off</string>
+    <string name="setting_webhook_http_warning">HTTP: events are sent unencrypted. Use HTTPS if you can.</string>
+    <string name="webhook_secret">Signing secret</string>
+    <string name="setting_webhook_events">Events sent</string>
+    <string name="setting_webhook_optout_events">Opt-outs (optout.*)</string>
+    <string name="setting_webhook_message_events">Message statuses (message.*)</string>
+    <string name="webhook_test_hint">Sends a ping event</string>
+    <string name="webhook_save_first">Save the URL to test it</string>
+    <string name="regenerate_secret_title">Regenerate the signing secret?</string>
+    <string name="regenerate_secret_text">Events are signed with the new secret immediately: update it on the receiving server.</string>
+</resources>

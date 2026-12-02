@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed icon layer (Android 13+): alpha only, tinted by the system. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group>
+        <clip-path android:pathData="M0,0H108V40.25H0z M0,0H44.25V108H0z M0,72.75H108V108H0z" />
+        <path
+            android:pathData="M38,30h16a6,6 0,0 1,6 6v36a6,6 0,0 1,-6 6h-16a6,6 0,0 1,-6 -6v-36a6,6 0,0 1,6 -6z"
+            android:strokeWidth="4"
+            android:strokeColor="#FFFFFF" />
+    </group>
+    <path
+        android:pathData="M42,37h8"
+        android:strokeWidth="3"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,42h22a6,6 0,0 1,6 6v10a6,6 0,0 1,-6 6h-4v7l-8,-7H52a6,6 0,0 1,-6 -6V48a6,6 0,0 1,6 -6z" />
+</vector>
